@@ -1,56 +1,39 @@
-import { useCallback, useEffect, useState } from 'react';
-import { type CommunityExperience, londonDate } from '@/lib/parse-screenshot';
-import { calculateValue } from '@/lib/utils';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import {
+  createExperiencesLoader,
+  type FetchLike,
+} from '@/lib/experiences-loader';
+import { selectVisibleExperiences } from '@/lib/experiences-payload';
 
-export function useExperiences(category: string | null) {
-  const [experiences, setExperiences] = useState<CommunityExperience[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [revision, setRevision] = useState(0);
+const browserFetch: FetchLike = (input, init) => fetch(input, init);
 
-  const refresh = useCallback(() => setRevision((value) => value + 1), []);
+export function useExperiences(
+  category: string | null,
+  { fetch: fetchImpl = browserFetch }: { fetch?: FetchLike } = {}
+) {
+  const [loader] = useState(() =>
+    createExperiencesLoader({ fetch: fetchImpl })
+  );
+  const state = useSyncExternalStore(
+    loader.subscribe,
+    loader.getState,
+    loader.getState
+  );
 
   useEffect(() => {
-    let active = true;
-    fetch('/api/experiences', { cache: 'no-store' })
-      .then(async (response) => {
-        if (!response.ok)
-          throw new Error('Could not load community experiences.');
-        return response.json();
-      })
-      .then((data) => {
-        if (active) {
-          setExperiences(data.experiences);
-          setError('');
-        }
-      })
-      .catch((cause) => {
-        if (active)
-          setError(
-            cause instanceof Error
-              ? cause.message
-              : 'Could not load experiences.'
-          );
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [revision]);
+    loader.load();
+    return loader.cancel;
+  }, [loader]);
 
-  const filteredExperiences = experiences
-    .filter((exp) => exp.expiresAt >= londonDate(new Date()))
-    .filter(
-      (exp) =>
-        category === null ||
-        (category === 'other' &&
-          exp.category.toLocaleLowerCase() !== 'dining' &&
-          exp.category.toLocaleLowerCase() !== 'shopping') ||
-        exp.category.toLocaleLowerCase() === category.toLocaleLowerCase()
-    )
-    .sort((a, b) => calculateValue(b) - calculateValue(a));
+  const refresh = useCallback(() => {
+    loader.load();
+  }, [loader]);
 
-  return { experiences: filteredExperiences, loading, error, refresh };
+  return {
+    ...state,
+    experiences: selectVisibleExperiences(state.experiences, category),
+    loading: state.status === 'loading',
+    refreshing: state.status === 'refreshing',
+    refresh,
+  };
 }
